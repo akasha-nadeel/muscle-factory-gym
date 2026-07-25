@@ -2,7 +2,7 @@ import Link from "next/link";
 import { currentUser } from "@clerk/nextjs/server";
 import { db } from "@/db";
 import { profiles, payments, attendance } from "@/db/schema";
-import { and, eq, gte, lt, desc, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, lt, desc, sql } from "drizzle-orm";
 import { requireAdminProfile } from "@/lib/auth";
 import {
   Wallet,
@@ -29,6 +29,7 @@ import {
 import { todayInSL } from "@/lib/tz";
 import type { RangeKey, RangeStarts } from "@/components/admin/range-toggle";
 import { getOutstandingBreakdown } from "@/lib/payments/outstanding-breakdown";
+import { REVENUE_STATUSES } from "@/lib/payments/revenue";
 
 function startOfMonthSL(todaySL: string): string {
   return `${todaySL.slice(0, 7)}-01`;
@@ -127,7 +128,9 @@ export default async function AdminHome() {
       .from(payments)
       .where(
         and(
-          eq(payments.status, "succeeded"),
+          // Includes 'refunded' rows (negative amounts) so a refund actually
+          // reduces the month's revenue — matching the Reports page.
+          inArray(payments.status, REVENUE_STATUSES),
           gte(payments.paidAt, new Date(`${monthStart}T00:00:00Z`)),
           lt(payments.paidAt, new Date(`${monthEnd}T00:00:00Z`)),
         ),
@@ -137,7 +140,7 @@ export default async function AdminHome() {
       .from(payments)
       .where(
         and(
-          eq(payments.status, "succeeded"),
+          inArray(payments.status, REVENUE_STATUSES),
           gte(payments.paidAt, new Date(`${prevMonthStart}T00:00:00Z`)),
           lt(payments.paidAt, new Date(`${monthStart}T00:00:00Z`)),
         ),
@@ -166,7 +169,10 @@ export default async function AdminHome() {
       .innerJoin(profiles, eq(profiles.id, payments.memberId))
       .where(
         and(
-          eq(payments.status, "succeeded"),
+          // Refunds appear in the feed too — the panel already renders a
+          // negative amount + "refunded" pill, and hiding them meant a
+          // reversal left no trace on the dashboard.
+          inArray(payments.status, REVENUE_STATUSES),
           gte(payments.paidAt, widestStart),
         ),
       )

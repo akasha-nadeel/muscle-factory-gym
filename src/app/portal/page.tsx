@@ -22,6 +22,7 @@ import { PaymentList } from "./_payment-list";
 import { EditProfileButton } from "./_edit-profile";
 import { HeroAvatar } from "./_hero-avatar";
 import { computeOutstanding } from "@/lib/payments/outstanding";
+import { sumNetRevenue } from "@/lib/payments/revenue";
 import {
   inferCyclePeriod,
   computeNextPaymentDue,
@@ -211,10 +212,9 @@ export default async function PortalHome() {
   // strips @-domain when the value is still an email-as-name.
   const heroName = displayName(clerkFullName ?? me.fullName);
 
-  // Lifetime totals for the stat cards.
-  const totalPaid = paymentRows
-    .filter((p) => p.status === "succeeded")
-    .reduce((s, p) => s + Number(p.amountLkr), 0);
+  // Lifetime totals for the stat cards. Nets refunds — a member who was
+  // refunded should not keep seeing that money in their own total.
+  const totalPaid = sumNetRevenue(paymentRows);
   const [{ value: totalCheckins }] = await db
     .select({ value: count() })
     .from(attendance)

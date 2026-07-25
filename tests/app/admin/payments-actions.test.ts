@@ -290,6 +290,71 @@ describe("_refundPaymentUnsafe", () => {
     expect(r2.ok).toBe(false);
   });
 
+  it("refunds each of several reference-less cash payments independently", async () => {
+    // The live-site case: the admin recorded the same cash payment several
+    // times by accident. None of them carry a reference, so every refund row
+    // is keyed by its original's UUID. Refunding one must NOT make the others
+    // look already-refunded.
+    async function seedCash() {
+      const [pay] = await db
+        .insert(payments)
+        .values({
+          memberId,
+          membershipId,
+          amountLkr: "4500",
+          method: "cash",
+          kind: "membership",
+          status: "succeeded",
+          reference: null,
+          recordedBy: adminId,
+        })
+        .returning();
+      return pay.id;
+    }
+    const a = await seedCash();
+    const b = await seedCash();
+    const c = await seedCash();
+
+    for (const id of [a, b, c]) {
+      const r = await _refundPaymentUnsafe({
+        originalPaymentId: id,
+        refundedByProfileId: adminId,
+      });
+      expect(r.ok).toBe(true);
+    }
+
+    // Re-refunding any of them is still blocked, keyed on the original's id.
+    const again = await _refundPaymentUnsafe({
+      originalPaymentId: b,
+      refundedByProfileId: adminId,
+    });
+    expect(again).toEqual({
+      ok: false,
+      error: "This payment has already been refunded",
+    });
+
+    const rows = await db
+      .select()
+      .from(payments)
+      .where(eq(payments.memberId, memberId));
+    const refunds = rows.filter((r) => r.status === "refunded");
+    expect(refunds.length).toBe(3);
+    // Each refund is linked back to a distinct original.
+    expect(new Set(refunds.map((r) => r.reference))).toEqual(
+      new Set([a, b, c]),
+    );
+  });
+
+  it("returns the memberId so the caller can revalidate the member page", async () => {
+    const origId = await seedOriginalPayment();
+    const r = await _refundPaymentUnsafe({
+      originalPaymentId: origId,
+      refundedByProfileId: adminId,
+    });
+    expect(r.ok).toBe(true);
+    expect(r.ok && r.memberId).toBe(memberId);
+  });
+
   it("rejects refunding a non-existent payment", async () => {
     const r = await _refundPaymentUnsafe({
       originalPaymentId: "00000000-0000-0000-0000-000000000000",

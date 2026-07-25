@@ -16,6 +16,7 @@ import { EmptyState } from "@/components/admin/empty-state";
 import { Wallet, ChevronDown, ChevronUp } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { isAlreadyRefunded } from "@/lib/payments/refund-key";
 
 const INITIAL_VISIBLE = 5;
 
@@ -37,10 +38,17 @@ function methodLabel(m: Row["method"]): string {
 
 export function PaymentsTable({
   rows,
-  refundedReferences,
+  refundedKeys,
 }: {
   rows: Row[];
-  refundedReferences: Set<string>;
+  /**
+   * Refund keys already taken — i.e. the `reference` of every existing
+   * status='refunded' row. Compared against `refundKeyFor(row)`, NOT against
+   * `row.reference`: cash payments have no reference and are keyed by their
+   * own id, so checking `reference` alone left already-refunded rows showing
+   * a live Refund button that the server then rejected.
+   */
+  refundedKeys: ReadonlySet<string>;
 }) {
   const [expanded, setExpanded] = useState(false);
 
@@ -57,6 +65,14 @@ export function PaymentsTable({
       ? rows
       : rows.slice(0, INITIAL_VISIBLE);
   const hasMore = rows.length > INITIAL_VISIBLE;
+
+  // A refund of a reference-less cash payment is keyed by the original's
+  // UUID. That's internal plumbing, not a receipt number the gym would
+  // recognise — show "—" for it rather than a raw uuid in the Reference
+  // column. A refund of a payment that DID have a reference still shows it.
+  const rowIds = new Set(rows.map((r) => r.id));
+  const displayReference = (r: Row): string =>
+    r.reference && !rowIds.has(r.reference) ? r.reference : "—";
 
   const toggleButton = hasMore ? (
     <div className="flex justify-center pt-3">
@@ -84,15 +100,14 @@ export function PaymentsTable({
     const num = Number(r.amountLkr);
     const isRefundRow = r.status === "refunded";
     const isNegative = num < 0;
-    const canRefund =
-      r.status === "succeeded" &&
-      (!r.reference || !refundedReferences.has(r.reference));
+    const reversed = r.status === "succeeded" && isAlreadyRefunded(r, refundedKeys);
+    const canRefund = r.status === "succeeded" && !reversed;
     return (
       <div
         key={r.id}
         className={cn(
           "rounded-xl border bg-card p-3 space-y-2 transition-opacity",
-          isRefundRow ? "opacity-70" : "",
+          isRefundRow || reversed ? "opacity-70" : "",
         )}
       >
         <div className="flex items-start justify-between gap-3">
@@ -112,11 +127,13 @@ export function PaymentsTable({
               {isNegative ? "-" : ""}LKR {Math.abs(num).toLocaleString()}
             </div>
             <div className="mt-1 inline-flex">
-              <StatusPill variant={r.status}>{r.status}</StatusPill>
+              <StatusPill variant={reversed ? "refunded" : r.status}>
+                {reversed ? "Reversed" : r.status}
+              </StatusPill>
             </div>
           </div>
         </div>
-        {r.reference && (
+        {displayReference(r) !== "—" && (
           <div className="text-xs text-muted-foreground font-mono truncate">
             Ref: {r.reference}
           </div>
@@ -129,6 +146,11 @@ export function PaymentsTable({
             />
           </div>
         )}
+        {reversed && (
+          <div className="flex justify-end pt-1 text-xs text-muted-foreground">
+            Already refunded
+          </div>
+        )}
       </div>
     );
   });
@@ -136,11 +158,13 @@ export function PaymentsTable({
   const desktopRows = visibleRows.map((r) => {
     const num = Number(r.amountLkr);
     const isRefundRow = r.status === "refunded";
-    const canRefund =
-      r.status === "succeeded" &&
-      (!r.reference || !refundedReferences.has(r.reference));
+    const reversed = r.status === "succeeded" && isAlreadyRefunded(r, refundedKeys);
+    const canRefund = r.status === "succeeded" && !reversed;
     return (
-      <TableRow key={r.id} className={isRefundRow ? "opacity-70" : ""}>
+      <TableRow
+        key={r.id}
+        className={isRefundRow || reversed ? "opacity-70" : ""}
+      >
         <TableCell>{format(r.paidAt, "PP")}</TableCell>
         <TableCell>{r.kind}</TableCell>
         <TableCell>{r.method}</TableCell>
@@ -148,9 +172,11 @@ export function PaymentsTable({
           {num < 0 ? "-" : ""}
           {Math.abs(num).toLocaleString()}
         </TableCell>
-        <TableCell>{r.reference ?? "—"}</TableCell>
+        <TableCell>{displayReference(r)}</TableCell>
         <TableCell>
-          <StatusPill variant={r.status}>{r.status}</StatusPill>
+          <StatusPill variant={reversed ? "refunded" : r.status}>
+            {reversed ? "Reversed" : r.status}
+          </StatusPill>
         </TableCell>
         <TableCell className="text-right">
           {canRefund && (
@@ -158,6 +184,11 @@ export function PaymentsTable({
               paymentId={r.id}
               amountLabel={`LKR ${num.toLocaleString()}`}
             />
+          )}
+          {reversed && (
+            <span className="text-xs text-muted-foreground">
+              Already refunded
+            </span>
           )}
         </TableCell>
       </TableRow>

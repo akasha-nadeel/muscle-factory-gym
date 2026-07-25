@@ -12,6 +12,7 @@ import {
   type PaymentMethod,
 } from "@/lib/payments/validate";
 import { isWiped } from "@/lib/profiles/wiped";
+import { refundKeyFor } from "@/lib/payments/refund-key";
 
 const WIPED_ACTION_ERROR =
   "This member has been removed. Financial history is retained but no new actions can be taken.";
@@ -23,7 +24,7 @@ export type RecordPaymentInput = {
 } & PaymentInput;
 
 export type PaymentActionResult =
-  | { ok: true; paymentId?: string }
+  | { ok: true; paymentId?: string; memberId?: string }
   | { ok: false; errors?: Partial<Record<keyof PaymentInput, string>>; error?: string };
 
 /** Test-only helper: no auth gate. */
@@ -96,12 +97,10 @@ export async function _refundPaymentUnsafe(
     return { ok: false, error: "Only succeeded payments can be refunded" };
   }
 
-  // Block double-refunds: look for an existing refund row with this reference.
-  // Cash payments often have no reference, so fall back to the original
-  // payment's UUID so every refund row carries a unique link to its origin.
-  // Use `||` (not `??`) to also catch empty strings that may bypass validation
-  // (e.g. direct DB inserts in tests, or future code paths).
-  const refKey = orig.reference || orig.id;
+  // Block double-refunds: look for an existing refund row with this key.
+  // `refundKeyFor` is shared with the payments table so the button the admin
+  // sees and the check enforced here can never disagree.
+  const refKey = refundKeyFor(orig);
   const existing = await db
     .select()
     .from(payments)
@@ -128,7 +127,9 @@ export async function _refundPaymentUnsafe(
     notes: `Refund of payment ${orig.id}`,
     recordedBy: input.refundedByProfileId,
   });
-  return { ok: true };
+  // memberId is returned so the gated wrapper can revalidate the member
+  // detail page the refund was triggered from.
+  return { ok: true, memberId: orig.memberId };
 }
 
 // ---- Gated wrappers (called from forms) -------------------------------
@@ -181,6 +182,9 @@ export async function refundPayment(
   if (result.ok) {
     revalidatePath("/admin");
     revalidatePath("/admin/members");
+    // The member detail page is where Refund is clicked from — without this
+    // its payments table kept rendering from the pre-refund cache entry.
+    if (result.memberId) revalidatePath(`/admin/members/${result.memberId}`);
     revalidatePath("/admin/reports");
     revalidatePath("/portal");
   }
@@ -209,6 +213,7 @@ export async function undoRecentPayment(
       id: payments.id,
       createdAt: payments.createdAt,
       status: payments.status,
+      memberId: payments.memberId,
     })
     .from(payments)
     .where(eq(payments.id, paymentId))
@@ -230,6 +235,7 @@ export async function undoRecentPayment(
   await db.delete(payments).where(eq(payments.id, paymentId));
   revalidatePath("/admin");
   revalidatePath("/admin/members");
+  revalidatePath(`/admin/members/${row.memberId}`);
   revalidatePath("/admin/reports");
   revalidatePath("/portal");
   return { ok: true };

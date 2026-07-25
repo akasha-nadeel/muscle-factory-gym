@@ -8,6 +8,7 @@ import { getCurrentMembership } from "@/lib/memberships/current";
 import { format } from "date-fns";
 import { todayInSL } from "@/lib/tz";
 import { computeOutstanding } from "@/lib/payments/outstanding";
+import { sumNetRevenue } from "@/lib/payments/revenue";
 import {
   inferCyclePeriod,
   computeNextPaymentDue,
@@ -234,7 +235,11 @@ export default async function MemberDetailPage({
     .where(eq(payments.memberId, id))
     .orderBy(desc(payments.paidAt));
 
-  const refundedReferences = new Set(
+  // Refund rows carry the ORIGINAL payment's refund key in `reference` —
+  // its own reference when it had one, otherwise the original's UUID. The
+  // table matches each succeeded row's `refundKeyFor()` against this set to
+  // know whether it has already been reversed.
+  const refundedKeys = new Set(
     paymentRows
       .filter((p) => p.status === "refunded" && p.reference)
       .map((p) => p.reference!),
@@ -276,10 +281,9 @@ export default async function MemberDetailPage({
     .where(eq(workoutPlans.memberId, id))
     .limit(1);
 
-  // Lifetime totals for stat cards
-  const totalPaid = paymentRows
-    .filter((p) => p.status === "succeeded")
-    .reduce((s, p) => s + Number(p.amountLkr), 0);
+  // Lifetime totals for stat cards. Nets refunds — a refunded payment is not
+  // money the gym kept, so it must not sit in "Total paid" forever.
+  const totalPaid = sumNetRevenue(paymentRows);
   const [{ value: totalCheckins }] = await db
     .select({ value: count() })
     .from(attendance)
@@ -459,7 +463,7 @@ export default async function MemberDetailPage({
             icon={Wallet}
             label="Total paid"
             value={`LKR ${totalPaid.toLocaleString()}`}
-            caption="Lifetime succeeded"
+            caption="Lifetime, net of refunds"
             accentColor="green"
           />
           <StatCard
@@ -530,10 +534,7 @@ export default async function MemberDetailPage({
               />
             )}
           </div>
-          <PaymentsTable
-            rows={paymentRows}
-            refundedReferences={refundedReferences}
-          />
+          <PaymentsTable rows={paymentRows} refundedKeys={refundedKeys} />
         </div>
 
         {/* Attendance */}
