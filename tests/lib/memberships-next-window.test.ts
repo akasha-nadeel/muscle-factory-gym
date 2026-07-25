@@ -9,7 +9,7 @@ describe("computeNextMembershipWindow", () => {
       latestActiveEndDate: null,
     });
     expect(w.startDate).toBe("2026-05-16");
-    expect(w.endDate).toBe("2026-06-14");
+    expect(w.endDate).toBe("2026-06-15");
   });
 
   it("starts day after prior end_date when prior is still active", () => {
@@ -29,7 +29,7 @@ describe("computeNextMembershipWindow", () => {
       latestActiveEndDate: "2026-04-01",
     });
     expect(w.startDate).toBe("2026-05-16");
-    expect(w.endDate).toBe("2026-06-14");
+    expect(w.endDate).toBe("2026-06-15");
   });
 
   it("starts tomorrow when prior end_date is exactly today", () => {
@@ -39,7 +39,7 @@ describe("computeNextMembershipWindow", () => {
       latestActiveEndDate: "2026-05-16",
     });
     expect(w.startDate).toBe("2026-05-17");
-    expect(w.endDate).toBe("2026-06-15");
+    expect(w.endDate).toBe("2026-06-16");
   });
 
   it("1-day plan stacking: start === end", () => {

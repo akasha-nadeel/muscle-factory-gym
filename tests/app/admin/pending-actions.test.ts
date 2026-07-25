@@ -61,7 +61,10 @@ describe("approveMember", () => {
     expect(mems[0].status).toBe("active");
     expect(mems[0].createdBy).toBe(adminId);
     expect(mems[0].startDate).toBe("2026-05-15");
-    expect(mems[0].endDate).toBe("2026-06-13"); // inclusive 30 days
+    // Monthly plans run to the day before the next same-day-of-month, so the
+    // member's renewal day stays fixed on the 15th. (Was Jun 13 under the old
+    // exact-30-day maths, which walked the anchor backwards every cycle.)
+    expect(mems[0].endDate).toBe("2026-06-14");
   });
 
   it("rejects approving a member who is already active", async () => {
@@ -156,6 +159,6 @@ describe("approveMember", () => {
     expect(mems.length).toBe(2);
     const active = mems.filter((m) => m.status === "active");
     expect(active.length).toBe(1);
-    expect(active[0].endDate).toBe("2026-06-13");
+    expect(active[0].endDate).toBe("2026-06-14");
   });
 });

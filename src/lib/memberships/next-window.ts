@@ -1,4 +1,5 @@
 import { addDays, format, parseISO } from "date-fns";
+import { computeMembershipWindow } from "./window";
 
 export type NextWindowInput = {
   today: string; // YYYY-MM-DD
@@ -16,23 +17,22 @@ export type NextWindowResult = {
  *  - If no prior active membership: start = today.
  *  - If prior active membership ends in the future (or today): start = prior.end + 1.
  *  - If prior active membership already ended (before today): start = today.
- * end = start + durationDays - 1 (inclusive).
+ *
+ * Delegates the end-date maths to `computeMembershipWindow` so both helpers
+ * agree on calendar-cycle billing — a 30-day plan ends the day before the
+ * next monthly anniversary, keeping the member's renewal day fixed. Passing
+ * `prior.end + 1` as `startOn` reproduces the rules above exactly, because
+ * that helper clamps any requested start that isn't after today.
  */
 export function computeNextMembershipWindow(
   input: NextWindowInput,
 ): NextWindowResult {
-  if (!Number.isInteger(input.durationDays) || input.durationDays < 1) {
-    throw new Error("durationDays must be a positive integer");
-  }
-  const today = parseISO(input.today);
-  let start = today;
-  if (input.latestActiveEndDate) {
-    const prevEnd = parseISO(input.latestActiveEndDate);
-    if (prevEnd >= today) start = addDays(prevEnd, 1);
-  }
-  const end = addDays(start, input.durationDays - 1);
-  return {
-    startDate: format(start, "yyyy-MM-dd"),
-    endDate: format(end, "yyyy-MM-dd"),
-  };
+  const startOn = input.latestActiveEndDate
+    ? format(addDays(parseISO(input.latestActiveEndDate), 1), "yyyy-MM-dd")
+    : undefined;
+  return computeMembershipWindow({
+    today: input.today,
+    durationDays: input.durationDays,
+    startOn,
+  });
 }

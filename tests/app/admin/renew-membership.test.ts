@@ -180,9 +180,10 @@ describe("_renewMembershipUnsafe", () => {
     expect(fresh.length).toBe(2);
     const active = fresh.find((m) => m.status === "active");
     expect(active).toBeDefined();
-    // The cancelled row's end (Jun 27) is ignored; new cycle starts today.
+    // The cancelled row's end (Jun 27) is ignored; new cycle starts today and
+    // runs to the day before the next monthly anniversary (Jun 30).
     expect(active!.startDate).toBe("2026-05-30");
-    expect(active!.endDate).toBe("2026-06-28");
+    expect(active!.endDate).toBe("2026-06-29");
   });
 
   it("attaches the optional payment to the new membership row", async () => {
