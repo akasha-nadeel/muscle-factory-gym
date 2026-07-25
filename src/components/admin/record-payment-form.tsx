@@ -1,7 +1,14 @@
 "use client";
 
 import { useActionState, useEffect, useRef, useState } from "react";
-import { Loader2, RotateCcw } from "lucide-react";
+import Link from "next/link";
+import {
+  ArrowRight,
+  CheckCircle2,
+  Loader2,
+  RefreshCcw,
+  RotateCcw,
+} from "lucide-react";
 import {
   recordPayment,
   undoRecentPayment,
@@ -10,6 +17,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { UndoCountdownRing } from "@/components/admin/undo-countdown-ring";
+import { DuplicatePaymentWarning } from "@/components/admin/duplicate-payment-warning";
+import type { RecentMembershipPayment } from "@/lib/payments/duplicate-guard";
+import { isSettledForCurrentCycle } from "@/lib/payments/outstanding";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -30,6 +41,9 @@ type PaymentContext = {
   /** The single succeeded admission payment, if one exists. The DB enforces
    * uniqueness via a partial index, so this is at most one row. */
   admissionPaid: { amountLkr: string; paidAt: string } | null;
+  /** Set when a membership payment landed in the last 30 minutes — drives
+   * the duplicate heads-up. Null the rest of the time. */
+  recentMembershipPayment: RecentMembershipPayment | null;
 };
 
 /**
@@ -48,12 +62,19 @@ type PaymentContext = {
 export function RecordPaymentForm({
   memberId,
   currentMembershipId,
+  initialOutstandingLkr,
   successToastName,
   onSuccess,
   onCancel,
 }: {
   memberId: string;
   currentMembershipId: string | null;
+  /** The member's current-cycle dues, when the caller already knows them —
+   * the dashboard picker and the member page both do. Lets the settled guard
+   * decide on the first paint instead of after a round trip, so an
+   * actionable form never flashes up for a member who owes nothing.
+   * Omit (undefined) when genuinely unknown; null means "no active plan". */
+  initialOutstandingLkr?: string | null;
   /** Member name shown in the success toast — improves clarity when the
    * admin processes several payments back-to-back from the dashboard. */
   successToastName?: string;
@@ -152,18 +173,57 @@ export function RecordPaymentForm({
   const fieldErr = (k: "amountLkr" | "method" | "kind") =>
     state && !state.ok && state.errors ? state.errors[k] : undefined;
 
-  const outstanding =
-    ctx?.outstandingLkr !== null && ctx?.outstandingLkr !== undefined
-      ? Number(ctx.outstandingLkr)
-      : null;
   const showOutstanding = kind === "membership" && hasMembership;
   const admissionAlreadyPaid =
     kind === "admission" && ctx?.admissionPaid != null;
+  // Backstop for the same rule the member page enforces before this form even
+  // opens: a settled member can only be paying for the NEXT cycle, and money
+  // recorded here would attach to the current (already-paid) one. The
+  // dashboard modal has no Renew button to divert to, so it links out to the
+  // member's page. Also covers the member page if the balance was cleared
+  // between the page rendering and this form being opened.
+  // Prefer the freshly-fetched balance, fall back to what the caller passed in.
+  const knownOutstandingLkr = ctx
+    ? ctx.outstandingLkr
+    : (initialOutstandingLkr ?? null);
+  const membershipSettled =
+    kind === "membership" &&
+    hasMembership &&
+    isSettledForCurrentCycle(knownOutstandingLkr);
+  // True once we can trust the balance — either it arrived, or the caller
+  // supplied it. Until then the form must not be rendered: it was appearing
+  // fully usable (amount + submit) while "Loading balance…" was still showing,
+  // so a quick click could push a payment past a guard that hadn't loaded.
+  const balanceKnown = ctx !== null || initialOutstandingLkr !== undefined;
+  const outstanding =
+    knownOutstandingLkr !== null ? Number(knownOutstandingLkr) : null;
+
+  // Hold the form back until the balance is known. Rendering a live amount
+  // field and submit button first, then swapping in a guard, is how a settled
+  // member could still be charged by a fast click.
+  if (!balanceKnown) {
+    return (
+      <div className="space-y-4">
+        <div className="rounded-md border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
+          Loading balance…
+        </div>
+        <div className="h-9 rounded-md bg-muted/30 animate-pulse" />
+        <div className="h-9 rounded-md bg-muted/30 animate-pulse" />
+        {onCancel && (
+          <div className="flex justify-end pt-1">
+            <Button type="button" variant="outline" size="sm" onClick={onCancel}>
+              Cancel
+            </Button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   // Collapsed state — when admission is already paid, the form fields are
   // irrelevant (the DB unique index will reject any submission anyway).
   // Show only the status panel + Kind toggle + Close, no form fields.
-  if (admissionAlreadyPaid && !ctxLoading) {
+  if (admissionAlreadyPaid) {
     return (
       <div className="space-y-4">
         <AdmissionStatusPanel
@@ -212,14 +272,86 @@ export function RecordPaymentForm({
     );
   }
 
+  if (membershipSettled) {
+    return (
+      <div className="space-y-4">
+        {/* Read at a front desk with a member waiting: the state has to land
+            in one glance, so it's a short headline at size rather than a
+            paragraph the admin will skip. */}
+        <div className="rounded-md border border-emerald-500/30 bg-emerald-50/40 dark:bg-emerald-950/20 px-4 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <CheckCircle2 className="size-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <span className="text-lg font-semibold text-emerald-700 dark:text-emerald-400">
+              No dues this month
+            </span>
+          </div>
+          <p className="text-sm text-muted-foreground mt-1.5">
+            Next month&apos;s payment goes through{" "}
+            <span className="font-medium text-foreground">Renew</span>.
+          </p>
+        </div>
+
+        {/* Kind toggle stays so the admin can switch to a joining fee without
+            closing the dialog. */}
+        <div className="space-y-1.5">
+          <Label>Kind</Label>
+          <div
+            role="radiogroup"
+            aria-label="Payment kind"
+            className="inline-flex w-full sm:w-auto rounded-md border p-0.5 bg-muted/40 text-xs"
+          >
+            <KindTab label="Membership" active onSelect={() => {}} />
+            <KindTab
+              label="Admission"
+              active={false}
+              onSelect={() => setKind("admission")}
+            />
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 pt-1">
+          {/* Lands on the member page with the renewal dialog already open —
+              `?renew=1` is picked up there. Green to match the Renew
+              affordance everywhere else, so it reads as the same action. */}
+          <Button
+            size="sm"
+            render={<Link href={`/admin/members/${memberId}?renew=1`} />}
+            className="bg-emerald-500 hover:bg-emerald-600 text-white"
+          >
+            <RefreshCcw className="size-3.5" />
+            Renew membership
+            <ArrowRight className="size-3.5" />
+          </Button>
+          {onCancel && (
+            <Button type="button" variant="outline" size="sm" onClick={onCancel}>
+              Close
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <form action={dispatch} className="space-y-4">
       <input type="hidden" name="kind" value={kind} />
 
+      {/* Heads-up when a membership payment landed minutes ago — the most
+          common way a single cash handover became two rows. */}
+      {kind === "membership" && (
+        <DuplicatePaymentWarning
+          recent={ctx?.recentMembershipPayment ?? null}
+          context="record"
+        />
+      )}
+
       {/* Outstanding panel — only when recording a membership payment. */}
       {showOutstanding && (
         <OutstandingPanel
-          loading={ctxLoading}
+          // Never "loading" by this point — the form only renders once the
+          // balance is known. The next-due / last-paid detail lines fill in
+          // when the fetch lands.
+          loading={!balanceKnown}
           outstanding={outstanding}
           nextPaymentDue={ctx?.nextPaymentDue ?? null}
           lastPayment={ctx?.lastPayment ?? null}
@@ -302,19 +434,11 @@ export function RecordPaymentForm({
         )}
       </div>
 
-      <div className="space-y-1.5">
-        <Label htmlFor="reference">Reference (optional)</Label>
-        <Input
-          id="reference"
-          name="reference"
-          placeholder="Receipt # or bank ref"
-        />
-      </div>
-
-      <div className="space-y-1.5">
-        <Label htmlFor="notes">Notes (optional)</Label>
-        <Input id="notes" name="notes" />
-      </div>
+      {/* Reference / Notes inputs removed — the gym takes cash and never
+          filled them in, so they were two extra fields between the admin and
+          the one button that matters. The columns still exist and the actions
+          still accept them: an omitted field arrives as "" and validates to
+          null, exactly as an empty input did. */}
 
       <div className="flex justify-end gap-2 pt-1">
         {onCancel && (
@@ -490,47 +614,6 @@ function formatDateSL(yyyyMmDd: string): string {
 }
 
 /**
- * Draining countdown ring used as the Record Payment success-toast icon.
- * Two stacked SVG circles: a faint track + an animated foreground ring
- * whose stroke-dashoffset goes from 0 → full circumference over 10s,
- * making the ring visually empty out as the undo window expires.
- * Animation lives in globals.css (`@keyframes toast-undo-countdown`).
- */
-function UndoCountdownRing() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      className="size-4"
-      style={{ transform: "rotate(-90deg)" }}
-      aria-hidden="true"
-    >
-      <circle
-        cx="12"
-        cy="12"
-        r="10"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2.5"
-        opacity="0.3"
-      />
-      <circle
-        cx="12"
-        cy="12"
-        r="10"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2.5"
-        strokeLinecap="round"
-        strokeDasharray="62.83"
-        style={{
-          animation: "toast-undo-countdown 10s linear forwards",
-        }}
-      />
-    </svg>
-  );
-}
-
-/**
  * Admission-fee status panel. Shown above the form when kind=admission so
  * the admin knows upfront whether the joining fee was already recorded
  * (preventing a wasted submit that the DB partial-unique index would
@@ -557,24 +640,20 @@ function AdmissionStatusPanel({
     })}`;
 
   if (admissionPaid) {
+    // Same treatment as the settled-membership panel: the blocking state
+    // reads at a glance, with the supporting detail underneath.
     return (
-      <div className="rounded-md border border-emerald-500/30 bg-emerald-50/40 dark:bg-emerald-950/20 px-3 py-2.5 text-sm">
-        <div className="flex flex-col gap-0.5">
-          <div className="flex items-baseline gap-2">
-            <span className="text-xs text-muted-foreground">Joining fee</span>
-            <span className="font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
-              Already paid
-            </span>
-          </div>
-          <div className="text-xs text-muted-foreground">
-            {fmt(admissionPaid.amountLkr)} on{" "}
-            {formatDateSL(admissionPaid.paidAt.slice(0, 10))}
-            {" • "}
-            <span className="text-amber-600 dark:text-amber-400">
-              Only one joining fee per member
-            </span>
-          </div>
+      <div className="rounded-md border border-emerald-500/30 bg-emerald-50/40 dark:bg-emerald-950/20 px-4 py-3.5">
+        <div className="flex items-center gap-2.5">
+          <CheckCircle2 className="size-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <span className="text-lg font-semibold text-emerald-700 dark:text-emerald-400">
+            Joining fee already paid
+          </span>
         </div>
+        <p className="text-sm text-muted-foreground mt-1.5">
+          {fmt(admissionPaid.amountLkr)} on{" "}
+          {formatDateSL(admissionPaid.paidAt.slice(0, 10))} · one per member.
+        </p>
       </div>
     );
   }

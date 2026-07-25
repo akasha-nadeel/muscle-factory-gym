@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import {
   _recordPaymentUnsafe,
   _refundPaymentUnsafe,
+  _undoRecentRefundUnsafe,
 } from "@/app/admin/payments/actions";
 
 const MEMBER_CLERK = "user_phase2_pay_member";
@@ -451,5 +452,94 @@ describe("_refundPaymentUnsafe", () => {
     const refund = rows.find((p) => p.status === "refunded");
     expect(refund).toBeDefined();
     expect(refund!.reference).toBe(origPaymentId);
+  });
+});
+
+describe("_undoRecentRefundUnsafe", () => {
+  async function seedRefundedPayment() {
+    const [pay] = await db
+      .insert(payments)
+      .values({
+        memberId,
+        membershipId,
+        amountLkr: "4500",
+        method: "cash",
+        kind: "membership",
+        status: "succeeded",
+        reference: null,
+        recordedBy: adminId,
+      })
+      .returning({ id: payments.id });
+    const r = await _refundPaymentUnsafe({
+      originalPaymentId: pay.id,
+      refundedByProfileId: adminId,
+    });
+    if (!r.ok || !r.refundPaymentId) throw new Error("seed refund failed");
+    return { originalId: pay.id, refundId: r.refundPaymentId };
+  }
+
+  it("deletes the refund row, which restores the original to succeeded", async () => {
+    // The live case: an admin mis-clicked Refund on a genuine payment. The
+    // original is never mutated, so removing its reversal is enough.
+    const { originalId, refundId } = await seedRefundedPayment();
+
+    const undone = await _undoRecentRefundUnsafe({ refundPaymentId: refundId });
+    expect(undone.ok).toBe(true);
+
+    const rows = await db
+      .select()
+      .from(payments)
+      .where(eq(payments.memberId, memberId));
+    expect(rows.find((p) => p.id === refundId)).toBeUndefined();
+    const orig = rows.find((p) => p.id === originalId);
+    expect(orig!.status).toBe("succeeded");
+  });
+
+  it("lets the payment be refunded again after an undo", async () => {
+    // Undo must not leave the double-refund guard tripped — otherwise an
+    // admin who undid by accident could never refund that payment.
+    const { originalId, refundId } = await seedRefundedPayment();
+    await _undoRecentRefundUnsafe({ refundPaymentId: refundId });
+
+    const again = await _refundPaymentUnsafe({
+      originalPaymentId: originalId,
+      refundedByProfileId: adminId,
+    });
+    expect(again.ok).toBe(true);
+  });
+
+  it("refuses once the 5-minute window has passed", async () => {
+    const { refundId } = await seedRefundedPayment();
+    const later = new Date(Date.now() + 6 * 60 * 1000);
+    const r = await _undoRecentRefundUnsafe({
+      refundPaymentId: refundId,
+      now: later,
+    });
+    expect(r.ok).toBe(false);
+    expect(r.ok === false && r.error).toMatch(/window has expired/i);
+  });
+
+  it("refuses to undo a row that isn't a refund", async () => {
+    const [pay] = await db
+      .insert(payments)
+      .values({
+        memberId,
+        membershipId,
+        amountLkr: "4500",
+        method: "cash",
+        kind: "membership",
+        status: "succeeded",
+        recordedBy: adminId,
+      })
+      .returning({ id: payments.id });
+    const r = await _undoRecentRefundUnsafe({ refundPaymentId: pay.id });
+    expect(r.ok).toBe(false);
+  });
+
+  it("refuses a non-existent id", async () => {
+    const r = await _undoRecentRefundUnsafe({
+      refundPaymentId: "00000000-0000-0000-0000-000000000000",
+    });
+    expect(r.ok).toBe(false);
   });
 });

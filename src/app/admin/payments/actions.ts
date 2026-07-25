@@ -24,7 +24,7 @@ export type RecordPaymentInput = {
 } & PaymentInput;
 
 export type PaymentActionResult =
-  | { ok: true; paymentId?: string; memberId?: string }
+  | { ok: true; paymentId?: string; memberId?: string; refundPaymentId?: string }
   | { ok: false; errors?: Partial<Record<keyof PaymentInput, string>>; error?: string };
 
 /** Test-only helper: no auth gate. */
@@ -116,20 +116,23 @@ export async function _refundPaymentUnsafe(
   }
 
   const negative = (-Number(orig.amountLkr)).toFixed(2);
-  await db.insert(payments).values({
-    memberId: orig.memberId,
-    membershipId: orig.membershipId,
-    amountLkr: negative,
-    method: orig.method,
-    kind: orig.kind,
-    status: "refunded",
-    reference: refKey, // links the refund back to the original (uses orig.id when no reference)
-    notes: `Refund of payment ${orig.id}`,
-    recordedBy: input.refundedByProfileId,
-  });
-  // memberId is returned so the gated wrapper can revalidate the member
-  // detail page the refund was triggered from.
-  return { ok: true, memberId: orig.memberId };
+  const [inserted] = await db
+    .insert(payments)
+    .values({
+      memberId: orig.memberId,
+      membershipId: orig.membershipId,
+      amountLkr: negative,
+      method: orig.method,
+      kind: orig.kind,
+      status: "refunded",
+      reference: refKey, // links the refund back to the original (uses orig.id when no reference)
+      notes: `Refund of payment ${orig.id}`,
+      recordedBy: input.refundedByProfileId,
+    })
+    .returning({ id: payments.id });
+  // memberId lets the gated wrapper revalidate the member detail page the
+  // refund was fired from; refundPaymentId powers the Undo on the toast.
+  return { ok: true, memberId: orig.memberId, refundPaymentId: inserted.id };
 }
 
 // ---- Gated wrappers (called from forms) -------------------------------
@@ -239,4 +242,65 @@ export async function undoRecentPayment(
   revalidatePath("/admin/reports");
   revalidatePath("/portal");
   return { ok: true };
+}
+
+/** Test-only helper: no auth gate. */
+export async function _undoRecentRefundUnsafe(input: {
+  refundPaymentId: string;
+  now?: Date;
+}): Promise<PaymentActionResult> {
+  const [row] = await db
+    .select({
+      id: payments.id,
+      createdAt: payments.createdAt,
+      status: payments.status,
+      memberId: payments.memberId,
+    })
+    .from(payments)
+    .where(eq(payments.id, input.refundPaymentId))
+    .limit(1);
+  if (!row) return { ok: false, error: "Refund not found" };
+  if (row.status !== "refunded") {
+    return {
+      ok: false,
+      error: "That payment is not a refund — only a refund can be undone here.",
+    };
+  }
+  const ageMs = (input.now ?? new Date()).getTime() - row.createdAt.getTime();
+  if (ageMs > UNDO_WINDOW_MS) {
+    return {
+      ok: false,
+      error:
+        "Undo window has expired. To reverse this refund, contact support — it must be removed directly.",
+    };
+  }
+  await db.delete(payments).where(eq(payments.id, input.refundPaymentId));
+  return { ok: true, memberId: row.memberId };
+}
+
+/**
+ * Delete a just-created refund row, offered as "Undo" on the Refund success
+ * toast. Refunding was previously a one-way door: a mis-click could only be
+ * reversed by deleting the row straight from the database, which happened
+ * twice in one afternoon on the live site (an accidental Refund on a genuine
+ * payment, then a second one during the cleanup).
+ *
+ * Deleting the refund row restores the original payment to 'succeeded' by
+ * construction — the original is never mutated, so removing its reversal is
+ * enough. Gated to the same 5-minute window as undoRecentPayment so it can't
+ * rewrite settled history.
+ */
+export async function undoRecentRefund(
+  refundPaymentId: string,
+): Promise<PaymentActionResult> {
+  await requireAdminProfile();
+  const result = await _undoRecentRefundUnsafe({ refundPaymentId });
+  if (result.ok) {
+    revalidatePath("/admin");
+    revalidatePath("/admin/members");
+    if (result.memberId) revalidatePath(`/admin/members/${result.memberId}`);
+    revalidatePath("/admin/reports");
+    revalidatePath("/portal");
+  }
+  return result;
 }

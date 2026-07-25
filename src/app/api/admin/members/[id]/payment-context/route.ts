@@ -10,6 +10,7 @@ import {
   inferCyclePeriod,
 } from "@/lib/payments/next-due";
 import { todayInSL } from "@/lib/tz";
+import { findRecentMembershipPayment } from "@/lib/payments/duplicate-guard";
 
 /**
  * Payment context for the dashboard's "Record payment" modal:
@@ -145,5 +146,8 @@ export async function GET(
     currentEndDate: current?.endDate ?? null,
     lastPayment,
     admissionPaid,
+    // Powers the duplicate heads-up. Decided server-side so a wrong client
+    // clock can't suppress or fabricate the warning.
+    recentMembershipPayment: findRecentMembershipPayment(paymentRows, new Date()),
   });
 }

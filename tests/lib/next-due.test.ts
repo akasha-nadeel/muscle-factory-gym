@@ -23,10 +23,40 @@ describe("inferCyclePeriod", () => {
     expect(inferCyclePeriod("Day pass")).toBe("daily");
   });
 
+  it("recognizes six-month variants", () => {
+    // REGRESSION: the gym's plan is literally named "6 month". It used to
+    // sail past the "3 month" rule onto the monthly default, so a 180-day
+    // member was billed monthly and showed a false outstanding of a whole
+    // plan price (LKR 21,000) after one month.
+    expect(inferCyclePeriod("6 month")).toBe("semiannual");
+    expect(inferCyclePeriod("6 Month Plan")).toBe("semiannual");
+    expect(inferCyclePeriod("Six month")).toBe("semiannual");
+    expect(inferCyclePeriod("Half year")).toBe("semiannual");
+  });
+
+  it("does not let the yearly rule swallow semiannual aliases", () => {
+    // "semiannual" contains "annual" and "half year" contains "year", so
+    // these only work because the six-month check runs first.
+    expect(inferCyclePeriod("Semiannual")).toBe("semiannual");
+    expect(inferCyclePeriod("Semi-annual")).toBe("semiannual");
+  });
+
   it("defaults to monthly for monthly + unknown", () => {
     expect(inferCyclePeriod("Monthly")).toBe("monthly");
     expect(inferCyclePeriod("Premium")).toBe("monthly");
     expect(inferCyclePeriod("")).toBe("monthly");
+  });
+});
+
+describe("computeNextPaymentDue — semiannual", () => {
+  it("6-month plan started Jul 2 is next due Jan 2", () => {
+    expect(
+      computeNextPaymentDue({
+        membershipStart: "2026-07-02",
+        cyclePeriod: "semiannual",
+        today: "2026-08-01",
+      }),
+    ).toBe("2027-01-02");
   });
 });
 

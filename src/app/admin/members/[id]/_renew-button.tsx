@@ -12,6 +12,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { MemberAvatar } from "@/components/admin/member-avatar";
+import {
+  describeMinutesAgo,
+  type RecentMembershipPayment,
+} from "@/lib/payments/duplicate-guard";
 import { displayName, firstNameOf } from "@/lib/profiles/display-name";
 import { cn } from "@/lib/utils";
 import { renewMembership, type RenewResult } from "./actions";
@@ -45,6 +49,9 @@ export function RenewMembershipButton({
   latestStatus,
   urgency,
   plans,
+  recentMembershipPayment,
+  hideTrigger = false,
+  listenForOpenEvent = false,
 }: {
   memberId: string;
   memberName: string;
@@ -55,6 +62,18 @@ export function RenewMembershipButton({
   latestStatus?: "active" | "expired" | "cancelled" | null;
   urgency: Urgency;
   plans: PlanOption[];
+  /** A membership payment recorded in the last 30 minutes, if any. Computed
+   * on the server; drives the duplicate heads-up above the payment toggle. */
+  recentMembershipPayment?: RecentMembershipPayment | null;
+  /** Mount the dialog without its trigger button. Used for a settled member
+   * mid-cycle: Record payment must be able to divert here, but a permanent
+   * "Renew membership" CTA in the hero would just be noise. */
+  hideTrigger?: boolean;
+  /** Whether this instance answers the cross-dialog "open renew" event. The
+   * page renders a desktop and a mobile copy — both stay mounted at every
+   * breakpoint (only CSS hides them), so exactly ONE must listen or the event
+   * opens two stacked dialogs. */
+  listenForOpenEvent?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   // Default to the member's current plan (or first available) so a same-plan
@@ -62,7 +81,15 @@ export function RenewMembershipButton({
   const defaultPlanId =
     plans.find((p) => p.name === currentPlanName)?.id ?? plans[0]?.id ?? "";
   const [planId, setPlanId] = useState<string>(defaultPlanId);
-  const [includePayment, setIncludePayment] = useState(true);
+  // Normally a renewal means the member just paid, so the box is pre-ticked.
+  // But when a membership payment landed minutes ago, this renewal is almost
+  // always that same money being put on the right cycle — pre-ticking would
+  // charge them twice, which is exactly how one cash handover became two
+  // payment rows on the live site. Flipping the default guards it silently,
+  // with no banner to read: the admin ticks it only if money really did change
+  // hands a second time.
+  const paymentOnByDefault = !recentMembershipPayment;
+  const [includePayment, setIncludePayment] = useState(paymentOnByDefault);
   const [paymentAmount, setPaymentAmount] = useState("");
 
   const action = renewMembership.bind(null, memberId);
@@ -85,20 +112,40 @@ export function RenewMembershipButton({
   // listens for it and opens its own dialog. Decoupled — no shared state
   // between sibling components needed.
   useEffect(() => {
+    if (!listenForOpenEvent) return;
     function handler() {
       setOpen(true);
     }
     window.addEventListener("mfg:open-renew-dialog", handler);
     return () => window.removeEventListener("mfg:open-renew-dialog", handler);
-  }, []);
+  }, [listenForOpenEvent]);
+
+  // Arriving from the dashboard's settled panel, which links here specifically
+  // to renew — open the dialog straight away rather than making the admin hunt
+  // for the button. Read off `location` instead of useSearchParams so this
+  // one-shot check needs no Suspense boundary.
+  useEffect(() => {
+    if (!listenForOpenEvent) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("renew") !== "1") return;
+    setOpen(true);
+    // Drop the flag so a refresh or a back-navigation doesn't reopen it.
+    params.delete("renew");
+    const qs = params.toString();
+    window.history.replaceState(
+      null,
+      "",
+      window.location.pathname + (qs ? `?${qs}` : ""),
+    );
+  }, [listenForOpenEvent]);
 
   useEffect(() => {
     if (!open) {
       setPlanId(defaultPlanId);
-      setIncludePayment(true);
+      setIncludePayment(paymentOnByDefault);
       setPaymentAmount("");
     }
-  }, [open, defaultPlanId]);
+  }, [open, defaultPlanId, paymentOnByDefault]);
 
   const selectedPlan = plans.find((p) => p.id === planId);
   // Pre-fill the renewal payment with the plan price each time the plan changes.
@@ -119,18 +166,20 @@ export function RenewMembershipButton({
 
   return (
     <>
-      <Button
-        size="sm"
-        onClick={() => setOpen(true)}
-        className={cn(
-          triggerVariant === "solid-emerald"
-            ? "bg-emerald-500 hover:bg-emerald-600 text-white"
-            : "border border-emerald-500/40 text-emerald-700 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20 hover:bg-emerald-50 dark:hover:bg-emerald-950/30",
-        )}
-      >
-        <RefreshCcw className="size-4" />
-        Renew membership
-      </Button>
+      {!hideTrigger && (
+        <Button
+          size="sm"
+          onClick={() => setOpen(true)}
+          className={cn(
+            triggerVariant === "solid-emerald"
+              ? "bg-emerald-500 hover:bg-emerald-600 text-white"
+              : "border border-emerald-500/40 text-emerald-700 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20 hover:bg-emerald-50 dark:hover:bg-emerald-950/30",
+          )}
+        >
+          <RefreshCcw className="size-4" />
+          Renew membership
+        </Button>
+      )}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
@@ -259,9 +308,15 @@ export function RenewMembershipButton({
                     Record renewal payment
                   </div>
                   <div className="text-xs text-muted-foreground mt-0.5">
-                    {selectedPlan
-                      ? `Pre-filled with the ${selectedPlan.name} plan price — edit if partial.`
-                      : "Pick a plan first."}
+                    {recentMembershipPayment
+                      ? `LKR ${Number(
+                          recentMembershipPayment.amountLkr,
+                        ).toLocaleString()} was recorded ${describeMinutesAgo(
+                          recentMembershipPayment.minutesAgo,
+                        )} — tick only if paid again.`
+                      : selectedPlan
+                        ? `Pre-filled with the ${selectedPlan.name} plan price — edit if partial.`
+                        : "Pick a plan first."}
                   </div>
                 </div>
               </label>
@@ -293,20 +348,10 @@ export function RenewMembershipButton({
                         <option value="bank_transfer">Bank transfer</option>
                       </select>
                     </div>
-                    <div className="space-y-1.5 col-span-2">
-                      <Label htmlFor="paymentReference">
-                        Reference (optional)
-                      </Label>
-                      <Input
-                        id="paymentReference"
-                        name="paymentReference"
-                        placeholder="Receipt # or bank ref"
-                      />
-                    </div>
-                    <div className="space-y-1.5 col-span-2">
-                      <Label htmlFor="paymentNotes">Notes (optional)</Label>
-                      <Input id="paymentNotes" name="paymentNotes" />
-                    </div>
+                    {/* Reference / Notes removed to match Record payment —
+                        the gym takes cash and never filled them in. The
+                        action still reads both; omitted fields arrive as ""
+                        and validate to null, same as an empty input. */}
                   </div>
                 </div>
               )}

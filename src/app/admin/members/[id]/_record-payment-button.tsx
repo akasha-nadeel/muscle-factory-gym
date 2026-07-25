@@ -11,39 +11,8 @@ import {
 } from "@/components/ui/dialog";
 import { MemberAvatar } from "@/components/admin/member-avatar";
 import { RecordPaymentForm } from "@/components/admin/record-payment-form";
-import { displayName } from "@/lib/profiles/display-name";
-import { todayInSL } from "@/lib/tz";
-import { inferCyclePeriod } from "@/lib/payments/next-due";
-
-/** Days threshold — at/under this the wrong action is almost certainly
- *  Record Payment vs Renew. Beyond gives normal mid-cycle runway. */
-const RENEW_NUDGE_DAYS = 2;
-
-type RenewState = "expired" | "today" | "tomorrow" | null;
-
-/**
- * Decide whether to show the upfront "did you mean to renew?" pop-up.
- * Targets the high-damage case where admin records a payment thinking it
- * extends the plan, but it just logs against a cycle that's about to die.
- */
-function renewState(currentEndDate: string | null): RenewState {
-  if (!currentEndDate) return null;
-  const today = todayInSL();
-  if (currentEndDate < today) return "expired";
-  if (currentEndDate === today) return "today";
-  const [y, m, d] = today.split("-").map(Number);
-  const tomorrow = new Date(Date.UTC(y, m - 1, d + 1));
-  const tomorrowStr = `${tomorrow.getUTCFullYear()}-${String(
-    tomorrow.getUTCMonth() + 1,
-  ).padStart(2, "0")}-${String(tomorrow.getUTCDate()).padStart(2, "0")}`;
-  if (currentEndDate === tomorrowStr) return "tomorrow";
-  const diffDays = Math.round(
-    (new Date(`${currentEndDate}T00:00:00Z`).getTime() -
-      new Date(`${today}T00:00:00Z`).getTime()) /
-      (24 * 60 * 60 * 1000),
-  );
-  return diffDays <= RENEW_NUDGE_DAYS ? "tomorrow" : null;
-}
+import { displayName, firstNameOf } from "@/lib/profiles/display-name";
+import { isSettledForCurrentCycle } from "@/lib/payments/outstanding";
 
 export function RecordPaymentButton({
   memberId,
@@ -52,7 +21,7 @@ export function RecordPaymentButton({
   memberGymId,
   memberPlanName,
   currentMembershipId,
-  currentEndDate,
+  outstandingLkr,
 }: {
   memberId: string;
   memberName: string;
@@ -60,8 +29,9 @@ export function RecordPaymentButton({
   memberGymId?: number | null;
   memberPlanName?: string | null;
   currentMembershipId: string | null;
-  /** YYYY-MM-DD; null when member has no active membership. */
-  currentEndDate?: string | null;
+  /** Current-cycle dues. "0.00" when settled; null when the member has no
+   * active membership (the form then falls back to admission-only). */
+  outstandingLkr?: string | null;
 }) {
   // Two-stage dialog: an optional safeguard confirmation, then the actual
   // Record Payment form. Both are independent Dialog instances so the
@@ -70,28 +40,25 @@ export function RecordPaymentButton({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
 
-  // Daily-pass only: monthly/quarterly/yearly members rarely confuse
-  // Record-payment vs Renew (they use the prominent Renew button), and
-  // gating to daily avoids false positives when settling a monthly
-  // member's current-cycle dues near their renewal date. The Renew button
-  // itself stays available for ALL members — only this nudge is daily-scoped.
-  const isDailyPlan = inferCyclePeriod(memberPlanName ?? "") === "daily";
-  const safeguard = isDailyPlan ? renewState(currentEndDate ?? null) : null;
+  // A settled member cannot owe anything for the cycle they're in, so money
+  // arriving now is necessarily for the NEXT one — and recording it here
+  // would attach it to the cycle that's already paid, where it is invisible
+  // until the member is wrongly locked out or shown a false balance weeks
+  // later. That is precisely what happened on the live site, so this case is
+  // diverted to Renew rather than merely warned about.
+  //
+  // (The previous gate fired only for Daily Pass members within 2 days of
+  // expiry, so it could never fire for the monthly member it needed to.)
+  const settled = isSettledForCurrentCycle(outstandingLkr ?? null);
 
   function handleTriggerClick() {
-    // Only confirm when the active plan is at/past expiry. Mid-cycle
-    // payments (most of the time) skip the dialog and open the form
-    // directly so the safeguard doesn't become an annoyance.
-    if (safeguard) {
+    // Members who genuinely owe something — the common case — go straight to
+    // the form. The safeguard only appears when there is nothing to pay.
+    if (settled) {
       setConfirmOpen(true);
     } else {
       setFormOpen(true);
     }
-  }
-
-  function handleConfirmContinue() {
-    setConfirmOpen(false);
-    setFormOpen(true);
   }
 
   function handleSwitchToRenew() {
@@ -112,20 +79,19 @@ export function RecordPaymentButton({
         Record payment
       </Button>
 
-      {/* Safeguard confirmation pop-up. Shown when the active membership is
-          at/past expiry — the wrong-button-wrong-action footgun window.
-          Hero card design — colored wave top, floating icon at the dip,
-          centered headline + pill action buttons. */}
+      {/* Safeguard pop-up — shown when the member owes nothing, i.e. when
+          this button cannot be the right one. Hero card design: colored wave
+          top, floating icon at the dip, centered headline + pill actions. */}
       <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <DialogContent
           className="p-0 overflow-hidden gap-0 sm:max-w-md border-0"
           showCloseButton={false}
         >
-          {safeguard && (
+          {settled && (
             <RenewSafeguardContent
-              state={safeguard}
+              memberName={memberName}
               planName={memberPlanName ?? null}
-              onContinue={handleConfirmContinue}
+              onCancel={() => setConfirmOpen(false)}
               onSwitchToRenew={handleSwitchToRenew}
             />
           )}
@@ -163,6 +129,8 @@ export function RecordPaymentButton({
           <RecordPaymentForm
             memberId={memberId}
             currentMembershipId={currentMembershipId}
+            // Server-rendered with the page, so the form opens fully decided.
+            initialOutstandingLkr={outstandingLkr ?? null}
             successToastName={displayName(memberName)}
             onSuccess={() => setFormOpen(false)}
             onCancel={() => setFormOpen(false)}
@@ -183,34 +151,34 @@ export function RecordPaymentButton({
  *     dip apex — visually anchors the alert and connects the two sections
  *   - Centered headline (amber color) that names the consequence
  *   - Plain-language body explaining the why
- *   - Two pill buttons at the bottom:
- *       primary (amber, recommended) = Open Renew
- *       secondary (outline) = Continue with payment (for edge cases)
+ *   - Two pill buttons: Open Renew (amber) and Cancel
+ *
+ * There is deliberately NO "record it anyway" escape here. When the member
+ * owes nothing, every legitimate reason to take money is a renewal — a
+ * forgotten or mistyped past payment leaves dues outstanding, so this pop-up
+ * never appears for those. Offering a way through would only preserve the
+ * one path that silently corrupts the books.
  */
 function RenewSafeguardContent({
-  state,
+  memberName,
   planName,
-  onContinue,
+  onCancel,
   onSwitchToRenew,
 }: {
-  state: "expired" | "today" | "tomorrow";
+  memberName: string;
   planName: string | null;
-  onContinue: () => void;
+  onCancel: () => void;
   onSwitchToRenew: () => void;
 }) {
   const plan = planName ?? "Membership";
-  const headline =
-    state === "expired"
-      ? `${plan} expired`
-      : state === "today"
-        ? `${plan} ends today!`
-        : `${plan} ends tomorrow`;
+  const firstName = firstNameOf(displayName(memberName));
+  const headline = `${firstName} has no dues`;
 
   return (
     <>
       {/* Required for a11y — visually hidden because we render our own headline. */}
       <DialogTitle className="sr-only">
-        {headline} — did you mean to renew?
+        {headline} — use Renew to take the next cycle&apos;s payment.
       </DialogTitle>
 
       {/* Wave top — single SVG with amber-gradient fill and a smile curve
@@ -252,23 +220,22 @@ function RenewSafeguardContent({
           {headline}
         </h2>
         <p className="text-xs uppercase tracking-wider text-muted-foreground mt-1.5">
-          Did you mean to renew?
+          {plan} · fully paid
         </p>
-        <p className="text-sm text-muted-foreground mt-3 max-w-sm mx-auto leading-relaxed">
-          Recording a payment here{" "}
-          <span className="font-medium text-foreground">won&apos;t extend</span>{" "}
-          the membership. To start a new cycle, use{" "}
-          <span className="font-medium text-foreground">Renew membership</span>{" "}
-          instead.
+        {/* Kept to one line: the headline already carries the state, and a
+            paragraph here just gets skipped at a busy front desk. */}
+        <p className="text-base text-muted-foreground mt-3 max-w-xs mx-auto">
+          Next month&apos;s payment goes through{" "}
+          <span className="font-medium text-foreground">Renew</span>.
         </p>
         <div className="flex flex-col-reverse sm:flex-row gap-2.5 sm:gap-3 justify-center mt-6">
           <Button
             type="button"
             variant="outline"
-            onClick={onContinue}
+            onClick={onCancel}
             className="rounded-full px-5 sm:flex-initial border-foreground/20 hover:border-foreground/40 text-foreground"
           >
-            Continue with payment
+            Cancel
           </Button>
           <Button
             type="button"

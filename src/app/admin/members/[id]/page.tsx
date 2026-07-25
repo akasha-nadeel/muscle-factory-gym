@@ -7,8 +7,12 @@ import { requireAdminProfile } from "@/lib/auth";
 import { getCurrentMembership } from "@/lib/memberships/current";
 import { format } from "date-fns";
 import { todayInSL } from "@/lib/tz";
-import { computeOutstanding } from "@/lib/payments/outstanding";
+import {
+  computeOutstanding,
+  isSettledForCurrentCycle,
+} from "@/lib/payments/outstanding";
 import { sumNetRevenue } from "@/lib/payments/revenue";
+import { findRecentMembershipPayment } from "@/lib/payments/duplicate-guard";
 import {
   inferCyclePeriod,
   computeNextPaymentDue,
@@ -216,18 +220,6 @@ export default async function MemberDetailPage({
   // Latest membership across all statuses — used for the dialog header
   // ("Monthly expired Jun 22") and to drive the start-date math server-side.
   const latestHistoryEntry = history[0] ?? null;
-  // Only fetch active plans when the button might render.
-  const renewPlans = renewalUrgency
-    ? await db
-        .select({
-          id: plans.id,
-          name: plans.name,
-          durationDays: plans.durationDays,
-          priceLkr: plans.priceLkr,
-        })
-        .from(plans)
-        .where(eq(plans.isActive, true))
-    : [];
 
   const paymentRows = await db
     .select()
@@ -243,6 +235,14 @@ export default async function MemberDetailPage({
     paymentRows
       .filter((p) => p.status === "refunded" && p.reference)
       .map((p) => p.reference!),
+  );
+
+  // Drives the duplicate heads-up inside the renewal dialog, whose payment
+  // box pre-ticks itself and pre-fills the plan price. Computed here (server)
+  // so a wrong client clock can't hide the warning.
+  const recentMembershipPayment = findRecentMembershipPayment(
+    paymentRows,
+    new Date(),
   );
 
   const attendanceRows = await db
@@ -270,6 +270,35 @@ export default async function MemberDetailPage({
         },
       })
     : null;
+
+  // A settled member's next payment can only be a renewal, so Record payment
+  // diverts them here. Renew must therefore be reachable whenever they're
+  // settled — not just in the last 14 days of the cycle, which is all
+  // `renewalUrgency` covers. Without this the safeguard's "Open Renew" fired
+  // an event with no button mounted to hear it, and nothing happened.
+  const settledNow = isSettledForCurrentCycle(outstanding);
+  const renewUrgency: "expired" | "ending-soon" | "current" | null =
+    renewalUrgency ?? (settledNow ? "current" : null);
+  // Non-null only when the member HAS a live cycle to renew off the back of;
+  // the expired case is rendered separately further down. Kept as the narrowed
+  // urgency (not a boolean) so it can be passed straight to the button.
+  const currentRenewUrgency =
+    !wiped && (renewUrgency === "ending-soon" || renewUrgency === "current")
+      ? renewUrgency
+      : null;
+
+  // Only fetch active plans when a renew button might actually render.
+  const renewPlans = renewUrgency
+    ? await db
+        .select({
+          id: plans.id,
+          name: plans.name,
+          durationDays: plans.durationDays,
+          priceLkr: plans.priceLkr,
+        })
+        .from(plans)
+        .where(eq(plans.isActive, true))
+    : [];
 
   // Current workout plan (Phase 13) — at most one per member.
   const [currentWorkoutPlan] = await db
@@ -332,7 +361,7 @@ export default async function MemberDetailPage({
               Plan so a returning member's workflow flows left-to-right. */}
           {!wiped && (
             <div className="hidden sm:flex absolute bottom-4 right-4 gap-2">
-              {renewalUrgency === "ending-soon" && (
+              {currentRenewUrgency && (
                 <RenewMembershipButton
                   memberId={member.id}
                   memberName={member.fullName}
@@ -349,8 +378,11 @@ export default async function MemberDetailPage({
                   latestStatus={
                     current ? "active" : latestHistoryEntry?.status ?? null
                   }
-                  urgency={renewalUrgency}
+                  urgency={currentRenewUrgency}
                   plans={renewPlans}
+                  recentMembershipPayment={recentMembershipPayment}
+                  hideTrigger={currentRenewUrgency === "current"}
+                  listenForOpenEvent
                 />
               )}
               <SendWorkoutPlanButton
@@ -423,7 +455,7 @@ export default async function MemberDetailPage({
                 <GymIdCopy gymId={member.gymId} />
               </div>
             )}
-            {!wiped && renewalUrgency === "ending-soon" && (
+            {currentRenewUrgency && (
               <RenewMembershipButton
                 memberId={member.id}
                 memberName={member.fullName}
@@ -438,8 +470,10 @@ export default async function MemberDetailPage({
                 latestStatus={
                   current ? "active" : latestHistoryEntry?.status ?? null
                 }
-                urgency={renewalUrgency}
+                urgency={currentRenewUrgency}
                 plans={renewPlans}
+                recentMembershipPayment={recentMembershipPayment}
+                hideTrigger={currentRenewUrgency === "current"}
               />
             )}
             {!wiped && (
@@ -517,7 +551,7 @@ export default async function MemberDetailPage({
                 memberGymId={member.gymId}
                 memberPlanName={current?.planName ?? null}
                 currentMembershipId={current?.id ?? null}
-                currentEndDate={current?.endDate ?? null}
+                outstandingLkr={outstanding}
               />
             )}
             {!wiped && !current && renewalUrgency && (
@@ -531,6 +565,7 @@ export default async function MemberDetailPage({
                 latestStatus={latestHistoryEntry?.status ?? null}
                 urgency={renewalUrgency}
                 plans={renewPlans}
+                recentMembershipPayment={recentMembershipPayment}
               />
             )}
           </div>

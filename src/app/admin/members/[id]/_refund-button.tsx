@@ -1,7 +1,11 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { refundPayment } from "@/app/admin/payments/actions";
+import {
+  refundPayment,
+  undoRecentRefund,
+} from "@/app/admin/payments/actions";
+import { UndoCountdownRing } from "@/components/admin/undo-countdown-ring";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -27,7 +31,28 @@ export function RefundButton({
     startTransition(async () => {
       const r = await refundPayment(paymentId);
       if (r.ok) {
-        toast.success("Payment refunded");
+        // A mis-clicked Refund used to be a one-way door — the only way back
+        // was deleting the row straight from the database. The toast now
+        // carries a 10-second Undo that removes the refund row, which
+        // restores the original payment by construction.
+        const refundId = r.refundPaymentId;
+        toast.success(
+          "Payment refunded",
+          refundId
+            ? {
+                duration: 10_000,
+                icon: <UndoCountdownRing />,
+                action: {
+                  label: "Undo",
+                  onClick: async () => {
+                    const u = await undoRecentRefund(refundId);
+                    if (u.ok) toast.success("Refund undone");
+                    else toast.error(u.error ?? "Could not undo refund");
+                  },
+                },
+              }
+            : undefined,
+        );
         setOpen(false);
       } else {
         toast.error(r.error ?? "Refund failed");

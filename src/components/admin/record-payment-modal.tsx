@@ -86,6 +86,10 @@ export function RecordPaymentModal({
                 key={selected.id}
                 memberId={selected.id}
                 currentMembershipId={selected.activeMembershipId}
+                // The picker already fetched this member's dues, so the
+                // settled guard can decide immediately rather than flashing a
+                // usable form while the balance re-loads.
+                initialOutstandingLkr={selected.outstandingLkr}
                 successToastName={displayName(selected.fullName)}
                 onSuccess={() => handleOpenChange(false)}
               />

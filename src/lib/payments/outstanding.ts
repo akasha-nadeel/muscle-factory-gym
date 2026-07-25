@@ -62,3 +62,31 @@ export function computeOutstanding(input: {
   const outstanding = expectedTotal - paid;
   return (outstanding > 0 ? outstanding : 0).toFixed(2);
 }
+
+/**
+ * "Settled" = nothing owed on the current cycle up to today.
+ *
+ * When this is true, any further membership payment can only be for a FUTURE
+ * cycle — so recording it against the current membership would strand the
+ * money on a cycle that's already paid, exactly the mistake that had to be
+ * unpicked by hand on the live site. The Record-payment button uses this to
+ * divert the admin to Renew instead.
+ *
+ * Deliberately lives next to the maths that produces the number, so the
+ * button's gate and the figure on screen can never disagree.
+ *
+ * `null` means the member has no active membership at all — a different case,
+ * already handled by the payment form (which falls back to admission-only).
+ */
+export function isSettledForCurrentCycle(
+  outstandingLkr: string | null,
+): boolean {
+  if (outstandingLkr === null) return false;
+  const raw = outstandingLkr.trim();
+  // `Number("")` is 0, not NaN — without this an empty/whitespace value would
+  // read as "settled" and lock the admin out of the only way to take money.
+  // This gate fails OPEN: anything it can't read lets the payment form through.
+  if (raw === "") return false;
+  const n = Number(raw);
+  return Number.isFinite(n) && n <= 0;
+}

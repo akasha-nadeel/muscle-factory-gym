@@ -1,6 +1,11 @@
 import { addDays, addMonths, addYears, format, isBefore, parseISO } from "date-fns";
 
-export type CyclePeriod = "daily" | "monthly" | "quarterly" | "yearly";
+export type CyclePeriod =
+  | "daily"
+  | "monthly"
+  | "quarterly"
+  | "semiannual"
+  | "yearly";
 
 /**
  * Maps a human-readable plan name to its billing cycle. Case-insensitive
@@ -10,6 +15,21 @@ export type CyclePeriod = "daily" | "monthly" | "quarterly" | "yearly";
  */
 export function inferCyclePeriod(planName: string): CyclePeriod {
   const n = planName.toLowerCase();
+  // Six-month plans are matched FIRST, deliberately. The gym's plan is named
+  // "6 month", which used to fall past the "3 month" rule and land on the
+  // monthly default — so a 180-day member was billed as if monthly and would
+  // show a false outstanding of a whole plan price after one month. The
+  // ordering also matters for the aliases: "semiannual" contains "annual" and
+  // "half year" contains "year", so a later check would never be reached.
+  if (
+    n.includes("6 month") ||
+    n.includes("six month") ||
+    n.includes("semiannual") ||
+    n.includes("semi-annual") ||
+    n.includes("half year")
+  ) {
+    return "semiannual";
+  }
   if (n.includes("year") || n.includes("annual")) return "yearly";
   if (n.includes("quarter") || n.includes("3 month")) return "quarterly";
   if (n.includes("daily") || n.includes("day pass")) return "daily";
@@ -24,6 +44,8 @@ export function addOneCycle(date: Date, cycle: CyclePeriod): Date {
       return addMonths(date, 1);
     case "quarterly":
       return addMonths(date, 3);
+    case "semiannual":
+      return addMonths(date, 6);
     case "yearly":
       return addYears(date, 1);
   }
