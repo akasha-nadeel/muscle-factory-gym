@@ -31,6 +31,10 @@ export function Breadcrumbs({ items }: { items: BreadcrumbItem[] }) {
               </Link>
             ) : (
               <span
+                // Long labels (OAuth signups carry their whole email as a
+                // display name) ellipsize rather than widening the header —
+                // the title attribute keeps the full value on hover.
+                title={isLast ? item.label : undefined}
                 className={
                   (isLast ? "text-foreground font-medium truncate" : "") +
                   " min-w-0"

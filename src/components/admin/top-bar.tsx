@@ -37,9 +37,11 @@ export async function TopBar({ breadcrumbs }: { breadcrumbs: BreadcrumbItem[] })
           cramming five items into a 360px-wide bar. */}
       <div className="h-14 flex items-center px-3 md:px-6 gap-3 md:gap-4">
         <MobileNav pendingCount={pendingCount} usage={usage} />
-        {/* Page title, left. Natural width on desktop so the search can
-            claim the middle; grows to fill on mobile (search hidden there). */}
-        <div className="min-w-0 flex-1 sm:flex-none shrink-0">
+        {/* Page title, left. Capped on desktop: members who signed up with
+            OAuth have their whole email as a display name, and an uncapped
+            natural width let those push the centred search bar sideways.
+            The cap forces the leaf crumb to ellipsize instead. */}
+        <div className="min-w-0 flex-1 sm:flex-none sm:shrink sm:max-w-56 lg:max-w-xs">
           <Breadcrumbs items={breadcrumbs} />
         </div>
         {/* Member search fills the middle (capped width, centred), instead of

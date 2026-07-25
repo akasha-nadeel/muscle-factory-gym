@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Search } from "lucide-react";
 import { displayName } from "@/lib/profiles/display-name";
+import { MemberAvatar } from "@/components/admin/member-avatar";
 import { cn } from "@/lib/utils";
 
 type Member = {
@@ -125,14 +126,26 @@ export function MemberSearch() {
                   <button
                     type="button"
                     onClick={() => go(m.id)}
-                    className="w-full text-left px-3 py-2 text-sm hover:bg-accent focus:bg-accent focus:outline-none"
+                    className="w-full text-left px-3 py-2 text-sm hover:bg-accent focus:bg-accent focus:outline-none flex items-center gap-2.5"
                   >
-                    <div className="font-medium">{displayName(m.fullName)}</div>
-                    <div className="text-xs text-muted-foreground">
-                      {m.gymId !== null && (
-                        <span className="font-mono mr-2">#{m.gymId}</span>
-                      )}
-                      {m.email}
+                    <MemberAvatar
+                      size="sm"
+                      fullName={m.fullName}
+                      photoUrl={m.photoUrl}
+                      className="shrink-0"
+                    />
+                    {/* min-w-0 lets the long OAuth-email names truncate
+                        instead of pushing the avatar out of the row. */}
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium truncate">
+                        {displayName(m.fullName)}
+                      </div>
+                      <div className="text-xs text-muted-foreground truncate">
+                        {m.gymId !== null && (
+                          <span className="font-mono mr-2">#{m.gymId}</span>
+                        )}
+                        {m.email}
+                      </div>
                     </div>
                   </button>
                 </li>
